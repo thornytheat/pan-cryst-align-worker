@@ -25,11 +25,13 @@
 
 ## 2. 数值与事务不变量
 
-1. **五态批不变性**：同一有效样本集在单条（`batch_size=1`）、微批、全量合批、随机乱序、多区硬分片五种拓扑下，最终中心矩摘要 `moments_digest` 必须完全一致，且回归截距与系数最大绝对偏差 `<= 1e-9`。
-2. **大偏置抗抵消**：对 `1e9 + delta` 级偏移序列，方差误差严格受控，避免双精度平方差失真。
-3. **极端量级与零方差安全**：`1e120` 与 `1e-120` 通道归一化后无 `NaN`/`Inf` 且无量纲分布与原尺度等价；恒定通道输出 `0.0`。
-4. **规则版本隔离**：不同 `rule_version` 的分片禁止直接合并；梯度累积器检测到规则换版时必须立即清零挂起梯度并重置基线权重。
-5. **幂等与并发锁**：
+1. **五态批不变性**：同一有效样本集在单条（`batch_size=1`）、微批、全量合批、随机乱序、多区硬分片五种拓扑下，最终中心矩摘要 `moments_digest` 必须完全一致，且回归截距与系数最大绝对偏差 `<= 1e-9`；`spinneret_gate` 的隔离喷丝头名单与逐样本零权重界线在五种拓扑下也必须完全一致（`gate_verdicts_consistent=true`）。
+2. **整头隔离不参算**：喷丝头隔离裁决基于整批全量证据（硬故障读数占比达到 `isolation_fault_ratio` 且读样数不少于 `isolation_min_evidence`），与微批切分无关。被隔离喷丝头的全部读数（含表面正常的残余读数）权重强制为 `0.0` 且决策标记为 `isolated_zeroed`，不得进入中心矩、回归权重与残差对账。
+3. **误标标签不得绕过拦控**：高取向长尾保护须“标签 + 工况”双重佐证；标签声称高取向但自身牵伸比/蒸汽压力未达高取向包络的漂移读数按普通离群降权处理，并计入喷丝头故障证据。
+4. **大偏置抗抵消**：对 `1e9 + delta` 级偏移序列，方差误差严格受控，避免双精度平方差失真。
+5. **极端量级与零方差安全**：`1e120` 与 `1e-120` 通道归一化后无 `NaN`/`Inf` 且无量纲分布与原尺度等价；恒定通道输出 `0.0`。
+6. **规则版本隔离**：不同 `rule_version` 的分片禁止直接合并；梯度累积器检测到规则换版时必须立即清零挂起梯度并重置基线权重。
+7. **幂等与并发锁**：
    - 相同 `batch_key` + 相同负载哈希重复提交返回 `replayed=true` 与原回执，不递增 `lock_version`。
    - 相同 `batch_key` + 不同负载哈希返回 `409 Conflict`（`idempotency_conflict`）。
    - `expected_lock_version` 与库内当前版本号不匹配返回 `409 Conflict`（`optimistic_lock_conflict`）。
@@ -71,7 +73,11 @@
   ]
 }
 ```
-响应 `200 OK`：包含 `intake`、`normalization`、`spinneret_gate`、`reduction`、`weights`、`residual_audit` 与 `commit_receipt`。
+响应 `200 OK`：包含 `intake`、`normalization`、`spinneret_gate`、`reduction`、`weights`、`residual_audit` 与 `commit_receipt`。其中 `spinneret_gate` 额外返回：
+- `isolated_spinnerets`：整批裁决隔离的喷丝头有序名单（拓扑无关）；
+- `isolated_zeroed_count`：因整头隔离被强制置零的读数条数；
+- `isolation_verdicts`：逐喷丝头的读样数、硬故障数、长尾保留数、故障占比、隔离结论与裁决理由；
+- `residual_audit.sample_count` 与 `reduction.active_count` 均不含被隔离读数，且 `residual_audit.weight_conserved=true`。
 
 ### `GET /api/v1/tow/checkpoints?line_id=line-A&limit=20`
 - `200 OK`：按 `lock_version` 倒序返回检查点数组与总数。

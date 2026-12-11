@@ -241,12 +241,77 @@ class PanCrystPipeline:
         restored = self.vault.get_active_checkpoint("line-replay")
         ret_ok = restored is not None and restored.moments_digest == clean_res.weights.moments_digest and ret_rcpt.new_lock_version == pad_res.commit_receipt.lock_version + 1
 
+        # Faulty spinneret quarantine: mislabeled drift head bypass closure,
+        # whole-head zero weighting, and micro-batch / whole-batch verdict parity.
+        gate_ok, gate_detail = self._replay_spinneret_quarantine(spec)
+
         return {
-            "all_passed": all((five.all_equivalent, off_ok, ext_ok, pad_ok, ver_ok, ret_ok)),
-            "five_mode_parity": {"passed": five.all_equivalent, "max_weight_diff": five.max_weight_diff, "max_moment_diff": five.max_moment_diff, "digests_identical": five.digests_identical},
+            "all_passed": all((five.all_equivalent, off_ok, ext_ok, pad_ok, ver_ok, ret_ok, gate_ok)),
+            "five_mode_parity": {"passed": five.all_equivalent, "max_weight_diff": five.max_weight_diff, "max_moment_diff": five.max_moment_diff, "digests_identical": five.digests_identical, "gate_verdicts_consistent": five.gate_verdicts_consistent},
             "large_offset_cancellation": {"passed": off_ok, "variance": off.variance, "expected_variance": 2.0e-8},
             "extreme_scale_and_sentinel": {"passed": ext_ok, "extreme_channels": list(ext_norm.extreme_scaled_channels), "zero_variance_channels": list(ext_norm.zero_variance_channels), "sentinels_isolated": ext_norm.total_sentinels_isolated},
             "padding_empty_masking": {"passed": pad_ok, "clean_digest": clean_res.weights.moments_digest, "padded_digest": pad_res.weights.moments_digest},
             "version_upgrade_isolation": {"passed": ver_ok, "previous_rule_version": step2.previous_rule_version, "active_rule_version": step2.rule_version, "version_reset_count": step2.state.version_reset_count},
             "late_shard_retraction": {"passed": ret_ok, "retracted_shard": ret_target, "restored_checkpoint": ret_rcpt.restored_checkpoint_id, "new_lock_version": ret_rcpt.new_lock_version},
+            "spinneret_quarantine": gate_detail,
         }
+
+    def _replay_spinneret_quarantine(self, spec: NormRuleSpec) -> tuple[bool, dict[str, object]]:
+        """Exercise the mislabel-bypass closure, whole-head zeroing, and split parity."""
+        names = FEATURE_ORDER
+        def _sp(sid: str, spn: str, ts: int, vals: tuple[float, ...], y: float, tag: str = "standard") -> TowSample:
+            return TowSample(sid, "line-quar", "zone-steam-hp", spn, ts, dict(zip(names, vals)), y, 1.0, False, tag)
+
+        base = [
+            _sp(f"q-std-{i:02d}", f"spn-0{(i % 3) + 1}", 1000 + i * 10,
+                (170.0 + (i % 4) * 1.5, 300.0 + (i % 4) * 5.0, 4.8 + (i % 3) * 0.15,
+                 28.0 + (i % 4) * 0.8, 1.55 + (i % 3) * 0.04, 8.5 + (i % 3) * 0.2),
+                54.0 + (i % 4) * 0.7)
+            for i in range(18)
+        ]
+        # Drifting head whose high_orientation tag is not corroborated by its
+        # own low draw / low pressure readings, plus one clean residual reading.
+        faulty = [
+            _sp("q-fake-0", "spn-quar", 5000, (248.0, 140.0, 2.1, 120.0, 4.8, 28.0), 41.0, "high_orientation"),
+            _sp("q-fake-1", "spn-quar", 5010, (245.0, 150.0, 2.3, 118.0, 4.6, 27.0), 42.0, "high_orientation"),
+            _sp("q-fake-2", "spn-quar", 5020, (172.0, 305.0, 4.9, 28.5, 1.56, 8.6), 54.2),
+        ]
+        samples = base + faulty
+        norm_whole = self.norm.fit_transform(
+            self.intake.ingest(samples, batch_size=64).all_records(), spec,
+        )
+        whole = self.gate.evaluate(norm_whole.records, self._gate_policy)
+        norm_split = self.norm.fit_transform(
+            self.intake.ingest(samples, batch_size=7).all_records(), spec,
+        )
+        split = self.gate.evaluate(norm_split.records, self._gate_policy)
+
+        bypass_closed = whole.long_tail_retained_count == 0
+        head_isolated = "spn-quar" in whole.isolated_spinnerets
+        all_zeroed = all(whole.weight_map[s.sample_id] == 0.0 for s in faulty)
+        split_parity = (
+            split.isolated_spinnerets == whole.isolated_spinnerets
+            and split.weight_map == whole.weight_map
+        )
+        # End-to-end alignment must exclude every quarantined reading and be
+        # idempotent under a same-batch retry.
+        first = self.align_samples(samples, "quar-batch", "line-quar")
+        retry = self.align_samples(samples, "quar-batch", "line-quar")
+        idempotent = (
+            retry.commit_receipt.replayed is True
+            and retry.commit_receipt.lock_version == first.commit_receipt.lock_version
+            and retry.weights.moments_digest == first.weights.moments_digest
+        )
+        gate_summary = first.gate_summary
+        passed = bypass_closed and head_isolated and all_zeroed and split_parity and idempotent
+        detail = {
+            "passed": passed,
+            "mislabel_bypass_closed": bypass_closed,
+            "isolated_spinnerets": list(whole.isolated_spinnerets),
+            "quarantined_weights": {s.sample_id: whole.weight_map[s.sample_id] for s in faulty},
+            "micro_batch_split_parity": split_parity,
+            "replay_idempotent": idempotent,
+            "replayed_lock_version": retry.commit_receipt.lock_version,
+            "gate_summary": gate_summary,
+        }
+        return passed, detail

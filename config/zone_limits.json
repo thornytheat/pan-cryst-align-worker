@@ -10,5 +10,8 @@
   "high_orientation_pressure_min": 380.0,
   "outlier_mad_threshold": 3.5,
   "outlier_min_weight": 0.15,
-  "long_tail_min_weight": 0.85
+  "long_tail_min_weight": 0.85,
+  "spinneret_isolation_ratio": 0.55,
+  "isolation_min_evidence": 2,
+  "isolation_fault_ratio": 0.5
 }

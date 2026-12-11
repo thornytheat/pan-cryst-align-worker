@@ -143,10 +143,14 @@ class TestApiAndCli(unittest.TestCase):
         payload = json.loads(buf.getvalue())
         self.assertTrue(payload["report"]["all_passed"])
         self.assertTrue(payload["report"]["five_mode_parity"]["passed"])
+        self.assertTrue(payload["report"]["five_mode_parity"]["gate_verdicts_consistent"])
         self.assertTrue(payload["report"]["large_offset_cancellation"]["passed"])
         self.assertTrue(payload["report"]["extreme_scale_and_sentinel"]["passed"])
         self.assertTrue(payload["report"]["version_upgrade_isolation"]["passed"])
         self.assertTrue(payload["report"]["late_shard_retraction"]["passed"])
+        self.assertTrue(payload["report"]["spinneret_quarantine"]["passed"])
+        self.assertTrue(payload["report"]["spinneret_quarantine"]["micro_batch_split_parity"])
+        self.assertTrue(payload["report"]["spinneret_quarantine"]["replay_idempotent"])
 
 
 if __name__ == "__main__":

@@ -37,6 +37,46 @@ class TestCrystParityService(unittest.TestCase):
         self.assertLessEqual(report.max_moment_diff, 1e-9)
         self.assertEqual(len(report.modes), 5)
 
+    def test_five_mode_parity_quarantines_faulty_spinneret_identically_in_every_topology(self) -> None:
+        samples = generate_synthetic_tow_samples(count=36, seed=1405)
+        names = (
+            "steam_temp_c", "steam_pressure_kpa", "draw_ratio",
+            "residence_sec", "tow_denier", "moisture_pct",
+        )
+        # A drifting head carrying an uncorroborated high_orientation tag,
+        # spread across the batch so micro-batch boundaries cut through it.
+        for k in range(4):
+            samples.append(TowSample(
+                sample_id=f"drift-{k:02d}",
+                line_id="line-A",
+                zone_id="zone-steam-hp",
+                spinneret_id="spn-drift",
+                timestamp_ms=1_760_000_010_000 + k * 333,
+                features=dict(zip(names, (248.0, 140.0, 2.1, 120.0, 4.8, 28.0))),
+                crystallinity_pct=41.0,
+                sample_weight=1.0,
+                is_padding=False,
+                regime_tag="high_orientation",
+            ))
+        report = self.svc.verify_five_mode_parity(
+            samples=samples,
+            spec=self.spec,
+            policy=GatePolicy(),
+            ridge_alpha=0.05,
+            micro_batch_size=7,
+            shard_count=5,
+            tolerance=1e-9,
+        )
+        self.assertTrue(report.all_equivalent)
+        self.assertTrue(report.gate_verdicts_consistent)
+        ref = report.modes[0]
+        self.assertEqual(ref.isolated_spinnerets, ("spn-drift",))
+        for mode in report.modes[1:]:
+            self.assertEqual(mode.isolated_spinnerets, ref.isolated_spinnerets)
+            self.assertEqual(mode.gate_zero_weight_ids, ref.gate_zero_weight_ids)
+            self.assertEqual(mode.moments_digest, ref.moments_digest)
+        self.assertTrue(all("drift-" in sid for sid in ref.gate_zero_weight_ids if "drift" in sid))
+
     def test_five_mode_parity_with_padding_and_sentinels_injected(self) -> None:
         samples = generate_synthetic_tow_samples(count=28, seed=1402)
         samples.append(

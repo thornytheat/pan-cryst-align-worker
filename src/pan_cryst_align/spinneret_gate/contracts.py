@@ -40,7 +40,12 @@ class ZonePhysicalBounds:
 
 @dataclass(frozen=True)
 class GatePolicy:
-    """Outlier down-weighting and high-orientation long-tail retention policy."""
+    """Outlier down-weighting and high-orientation long-tail retention policy.
+
+    Isolation is always a whole-batch, spinneret-level verdict so that the same
+    physical spinneret receives the same decision regardless of micro-batch
+    boundaries or arrival topology.
+    """
 
     bounds: ZonePhysicalBounds = field(default_factory=ZonePhysicalBounds)
     feature_names: tuple[str, ...] = FEATURE_ORDER
@@ -49,7 +54,16 @@ class GatePolicy:
     outlier_mad_threshold: float = 3.5
     outlier_min_weight: float = 0.15
     long_tail_min_weight: float = 0.85
+    # Legacy mean-attenuation ratio retained for config compatibility; the
+    # isolation verdict itself is driven by hard fault evidence below.
     spinneret_isolation_ratio: float = 0.55
+    # Minimum number of in-batch active readings required before a spinneret
+    # can be quarantined (protects scarce long-tail spinnerets).
+    isolation_min_evidence: int = 2
+    # Share of a spinneret's readings carrying hard fault evidence (physical
+    # bounds violation or non-retained statistical outlier) needed to isolate
+    # the whole spinneret.
+    isolation_fault_ratio: float = 0.5
 
     @classmethod
     def from_config_dict(cls, cfg: Mapping[str, object]) -> GatePolicy:
@@ -60,6 +74,9 @@ class GatePolicy:
             outlier_mad_threshold=float(cfg.get("outlier_mad_threshold", 3.5)),
             outlier_min_weight=float(cfg.get("outlier_min_weight", 0.15)),
             long_tail_min_weight=float(cfg.get("long_tail_min_weight", 0.85)),
+            spinneret_isolation_ratio=float(cfg.get("spinneret_isolation_ratio", 0.55)),
+            isolation_min_evidence=int(cfg.get("isolation_min_evidence", 2)),
+            isolation_fault_ratio=float(cfg.get("isolation_fault_ratio", 0.5)),
         )
 
 
@@ -78,6 +95,30 @@ class RecordGateDecision:
 
 
 @dataclass(frozen=True)
+class SpinneretIsolationVerdict:
+    """Whole-batch, spinneret-level quarantine verdict and its evidence."""
+
+    spinneret_id: str
+    evaluated_readings: int
+    fault_readings: int
+    long_tail_readings: int
+    fault_ratio: float
+    isolated: bool
+    reason: str
+
+    def to_summary_dict(self) -> dict[str, object]:
+        return {
+            "spinneret_id": self.spinneret_id,
+            "evaluated_readings": self.evaluated_readings,
+            "fault_readings": self.fault_readings,
+            "long_tail_readings": self.long_tail_readings,
+            "fault_ratio": round(self.fault_ratio, 6),
+            "isolated": self.isolated,
+            "reason": self.reason,
+        }
+
+
+@dataclass(frozen=True)
 class GateBatchResult:
     """Aggregated gating decisions and adjusted sample weights."""
 
@@ -88,6 +129,8 @@ class GateBatchResult:
     long_tail_retained_count: int
     rejected_bounds_count: int
     isolated_spinnerets: tuple[str, ...]
+    isolation_verdicts: tuple[SpinneretIsolationVerdict, ...] = ()
+    isolated_zeroed_count: int = 0
 
     def to_summary_dict(self) -> dict[str, object]:
         return {
@@ -97,4 +140,6 @@ class GateBatchResult:
             "long_tail_retained_count": self.long_tail_retained_count,
             "rejected_bounds_count": self.rejected_bounds_count,
             "isolated_spinnerets": list(self.isolated_spinnerets),
+            "isolated_zeroed_count": self.isolated_zeroed_count,
+            "isolation_verdicts": [v.to_summary_dict() for v in self.isolation_verdicts],
         }

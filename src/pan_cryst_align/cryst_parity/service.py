@@ -121,7 +121,11 @@ class CrystParityService:
             sh_moms.reverse()
         fin = self._reduce.finalize_stats(self._reduce.merge_moments(sh_moms, f"{mode_name}-merged"))
         w = self._accum.fit_closed_form(fin, ridge_alpha=ridge_alpha)
-        out = ModeOutcome(mode_name, fin.active_count, fin.total_weight, fin.moments_digest, w.intercept, w.coefficients)
+        zero_ids = tuple(sorted(sid for sid, gw in gate_res.weight_map.items() if gw == 0.0))
+        out = ModeOutcome(
+            mode_name, fin.active_count, fin.total_weight, fin.moments_digest, w.intercept,
+            w.coefficients, gate_res.isolated_spinnerets, zero_ids,
+        )
         return out, fin.mean_x + fin.var_x + (fin.mean_y, fin.var_y)
 
     def verify_five_mode_parity(
@@ -142,13 +146,23 @@ class CrystParityService:
         ]
         ref, ref_m = runs[0]
         max_wd, max_md, dig_same, cnt_same = 0.0, 0.0, True, True
+        gate_consistent = True
         for out, mv in runs[1:]:
             dig_same = dig_same and (out.moments_digest == ref.moments_digest)
             cnt_same = cnt_same and (out.active_count == ref.active_count)
             max_wd = max(max_wd, abs(out.intercept - ref.intercept), *(abs(a - b) for a, b in zip(out.coefficients, ref.coefficients)))
             max_md = max(max_md, *(abs(a - b) for a, b in zip(mv, ref_m)))
-        all_eq = cnt_same and dig_same and max_wd <= tolerance and max_md <= tolerance
-        return FiveModeParityReport(spec.rule_version, tolerance, all_eq, max_wd, max_md, dig_same, tuple(o for o, _ in runs))
+            # Isolation verdicts and zero-weight boundaries must never flip
+            # between single-record, micro-batch, merged, shuffled, and sharded runs.
+            gate_consistent = gate_consistent and (
+                out.isolated_spinnerets == ref.isolated_spinnerets
+                and out.gate_zero_weight_ids == ref.gate_zero_weight_ids
+            )
+        all_eq = cnt_same and dig_same and gate_consistent and max_wd <= tolerance and max_md <= tolerance
+        return FiveModeParityReport(
+            spec.rule_version, tolerance, all_eq, max_wd, max_md, dig_same,
+            tuple(o for o, _ in runs), gate_consistent,
+        )
 
     def _run_timed_pass(self, items: int, batches: int, seed: int) -> tuple[float, list[float]]:
         samples = generate_synthetic_tow_samples(count=items, seed=seed)

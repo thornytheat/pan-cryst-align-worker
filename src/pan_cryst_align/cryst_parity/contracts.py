@@ -41,6 +41,8 @@ class ModeOutcome:
     moments_digest: str
     intercept: float
     coefficients: tuple[float, ...]
+    isolated_spinnerets: tuple[str, ...] = ()
+    gate_zero_weight_ids: tuple[str, ...] = ()
 
     def to_dict(self) -> dict[str, object]:
         return {
@@ -50,6 +52,8 @@ class ModeOutcome:
             "moments_digest": self.moments_digest,
             "intercept": self.intercept,
             "coefficients": list(self.coefficients),
+            "isolated_spinnerets": list(self.isolated_spinnerets),
+            "gate_zero_weight_ids": list(self.gate_zero_weight_ids),
         }
 
 
@@ -64,6 +68,7 @@ class FiveModeParityReport:
     max_moment_diff: float
     digests_identical: bool
     modes: tuple[ModeOutcome, ...]
+    gate_verdicts_consistent: bool = True
 
     def to_dict(self) -> dict[str, object]:
         return {
@@ -73,6 +78,7 @@ class FiveModeParityReport:
             "max_weight_diff": self.max_weight_diff,
             "max_moment_diff": self.max_moment_diff,
             "digests_identical": self.digests_identical,
+            "gate_verdicts_consistent": self.gate_verdicts_consistent,
             "modes": [m.to_dict() for m in self.modes],
         }
 
